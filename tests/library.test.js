@@ -204,7 +204,12 @@ test('65 programas, nomes e ids únicos, todos os dias com exercícios', () => {
 
 test('treino clássico do usuário: segunda a sexta exatamente como pedido', () => {
   const p = D.PROGRAMS.find((x) => x.id === 'classico5');
-  const fmt = (d) => d.items.map((i) => `${i.ex} ${L.prescription(i, D.EXERCISES[i.ex])}`);
+  // exercícios pedidos vêm primeiro, iguais; os acessórios (≥ 7 exercícios / 1 h) só entram depois
+  const fmt = (d) => d.items.filter((i) => !/-x\d+-/.test(i.uid)).map((i) => `${i.ex} ${L.prescription(i, D.EXERCISES[i.ex])}`);
+  for (const d of p.days) {
+    const firstExtra = d.items.findIndex((i) => /-x\d+-/.test(i.uid));
+    assert.ok(firstExtra === -1 || d.items.slice(firstExtra).every((i) => /-x\d+-/.test(i.uid)), `${d.id}: acessórios no fim`);
+  }
   assert.deepEqual(p.days.map((d) => d.title), ['Peitoral', 'Costas', 'Pernas', 'Deltoides e trapézio', 'Braços']);
   assert.deepEqual(fmt(p.days[0]), ['supino_reto 4×6–8', 'supino_inclinado 4×10', 'supino_declinado 4×12', 'crossover 3×12', 'crucifixo 3×12']);
   assert.deepEqual(fmt(p.days[1]), ['barra_fixa 4×falha', 'remada_curvada 4×8', 'remada_cabo 4×12', 'pullover 4×10', 'terra 3×10']);
@@ -350,10 +355,59 @@ test('ABCDE com costas e pernas do Upper/Lower: divisão pedida e ids únicos', 
   const p = D.PROGRAMS.find((x) => x.id === 'abcde_pernas2');
   assert.deepEqual(p.days.map((d) => d.title), ['Peito', 'Costas', 'Pernas 1 – Pesado', 'Ombros e trapézio', 'Braços', 'Pernas 2 – Moderado']);
   assert.equal(new Set(p.days.map((d) => d.id)).size, 6);
-  const ex = (t) => p.days.find((d) => d.title === t).items.map((i) => i.ex);
+  const ex = (t) => p.days.find((d) => d.title === t).items.filter((i) => !/-x\d+-/.test(i.uid)).map((i) => i.ex);
   const ul = D.PROGRAMS.find((x) => x.id === 'ul6');
   for (const e of ex('Costas')) assert.ok(ul.days.some((d) => d.items.some((i) => i.ex === e)), `costas vem do Upper/Lower: ${e}`);
   assert.ok(ex('Pernas 1 – Pesado').includes('agachamento') && ex('Pernas 2 – Moderado').includes('terra'));
   const abc = D.PROGRAMS.find((x) => x.id === 'abcde_av');
-  assert.deepEqual(ex('Peito'), abc.days[0].items.map((i) => i.ex), 'peito igual ao ABCDE');
+  assert.deepEqual(ex('Peito'), abc.days[0].items.filter((i) => !/-x\d+-/.test(i.uid)).map((i) => i.ex), 'peito igual ao ABCDE');
+});
+
+test('todo treino de musculação tem ≥ 7 exercícios e ≥ 1 h (circuitos e mobilidade à parte)', () => {
+  let n = 0;
+  for (const p of D.PROGRAMS) {
+    assert.ok(L.validPlan(p), p.id);
+    if (p.focus === 'mobilidade') continue;
+    for (const d of p.days) {
+      if (d.mode === 'circuit') continue;
+      n += 1;
+      assert.ok(d.items.length >= 7, `${p.id}/${d.id}: ${d.items.length} exercícios`);
+      assert.ok(L.daySeconds(d, D.EXERCISES) >= 3600, `${p.id}/${d.id}: ${Math.round(L.daySeconds(d, D.EXERCISES) / 60)} min`);
+      assert.ok(d.items.length <= 12, `${p.id}/${d.id}: exercícios demais`);
+      // série-topo + back-off do mesmo exercício é proposital; acessório novo nunca repete o que já existe
+      for (const i of d.items.filter((x) => /-x\d+-/.test(x.uid))) assert.equal(d.items.filter((x) => x.ex === i.ex).length, 1, `${p.id}/${d.id}: ${i.ex} repetido`);
+      // acessórios respeitam o local e o nível
+      for (const i of d.items.filter((x) => /-x\d+-/.test(x.uid))) {
+        const ex = D.EXERCISES[i.ex];
+        if (p.place === 'casa') assert.notEqual(ex.load, 'load', `${p.id}/${i.ex}`);
+        if (p.level === 'iniciante') assert.equal(ex.level, 'iniciante', `${p.id}/${i.ex}`);
+      }
+    }
+  }
+  assert.ok(n > 200);
+});
+
+test('plano salvo recebe os acessórios novos sem perder edições, uma vez só', () => {
+  const preset = D.PROGRAMS.find((x) => x.id === 'abcde_av');
+  const saved = JSON.parse(JSON.stringify(preset));
+  delete saved.presetRev;
+  for (const d of saved.days) d.items = d.items.filter((i) => !/-x\d+-/.test(i.uid)); // como estava antes
+  saved.days[0].items[0].sets = 9;                          // edição da pessoa
+  saved.days[0].items.splice(1, 1);                          // exercício removido pela pessoa
+  saved.days[1].items.push({ uid: 'meu-1', ex: 'face_pull', sets: 3, min: 12, max: 15, rest: 60 });
+  assert.ok(L.mergePresetAdditions(saved, preset));
+  assert.equal(saved.days[0].items[0].sets, 9, 'edição mantida');
+  assert.ok(!saved.days[0].items.some((i) => i.ex === preset.days[0].items[1].ex), 'removido continua removido');
+  assert.ok(saved.days[1].items.some((i) => i.uid === 'meu-1'), 'exercício próprio mantido');
+  for (let k = 0; k < preset.days.length; k++) {
+    for (const it of preset.days[k].items.filter((i) => /-x\d+-/.test(i.uid))) {
+      assert.ok(saved.days[k].items.some((i) => i.ex === it.ex), `${it.uid} adicionado`);
+    }
+  }
+  const len = saved.days.map((d) => d.items.length).join();
+  assert.equal(L.mergePresetAdditions(saved, preset), false, 'não repete');
+  assert.equal(saved.days.map((d) => d.items.length).join(), len);
+  assert.ok(L.validPlan(saved));
+  const custom = { id: 'custom1', custom: true, days: [{ id: 'c-a', name: 'A', title: 'x', mode: 'normal', items: [] }] };
+  assert.equal(L.mergePresetAdditions(custom, preset), false, 'treino próprio não é mexido');
 });

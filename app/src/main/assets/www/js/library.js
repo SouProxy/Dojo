@@ -2049,6 +2049,98 @@
     }
   }
 
+  // ------------------------------------------------------------- treinos completos: ≥ 7 exercícios e ≥ 1 h
+  // Pedido do usuário: todo treino de musculação com no mínimo 7 exercícios e 1 hora. Os acessórios entram no FIM
+  // (os básicos pesados continuam primeiro), escolhidos pelos músculos do dia, pelo equipamento do local e pelo nível.
+  // Ficam de fora: circuitos (HIIT) e sessões de mobilidade, em que mais tempo não traz benefício.
+  const MIN_EXERCISES = 7;
+  const MIN_SECONDS = 3600;
+  const ACCESSORIES = {
+    peito: ['crossover', 'crucifixo', 'voador', 'supino_halteres', 'supino_inclinado', 'supino_maquina', 'flexao', 'flexao_inclinada', 'flexao_diamante'],
+    costas: ['puxada_alta', 'remada_maquina', 'serrote', 'pulldown_reto', 'remada_cabo', 'pullover', 'remada_invertida', 'encolhimento'],
+    ombros: ['elevacao_lateral', 'elevacao_lateral_cabo', 'crucifixo_invertido', 'face_pull', 'desenvolvimento_halteres', 'elevacao_y', 'remada_alta', 'elevacao_frontal', 'pike_pushup'],
+    biceps: ['rosca_martelo', 'rosca_alternada', 'rosca_cabo', 'rosca_concentrada', 'rosca_inclinada', 'rosca_scott'],
+    triceps: ['triceps_corda', 'triceps_frances', 'triceps_coice', 'triceps_testa', 'mergulho_banco', 'flexao_diamante'],
+    antebraco: ['rosca_inversa', 'farmer'],
+    quadriceps: ['cadeira_extensora', 'leg_press', 'afundo', 'agachamento_goblet', 'step_up', 'afundo_reverso', 'afundo_lateral', 'agachamento_livre', 'cadeira_isometrica'],
+    posterior: ['cadeira_flexora', 'mesa_flexora', 'stiff', 'hiperextensao', 'flexao_nordica'],
+    gluteos: ['elevacao_pelvica', 'abdutora', 'coice_cabo', 'ponte_gluteo', 'ponte_unilateral', 'coice_quatro_apoios', 'passada_lateral'],
+    panturrilha: ['panturrilha_pe', 'panturrilha_sentado'],
+    core: ['abdominal_polia', 'roda_abdominal', 'elevacao_pernas', 'elevacao_joelhos_paralela', 'prancha', 'abdominal_crunch', 'dead_bug', 'pallof_press', 'prancha_lateral', 'hollow_hold'],
+  };
+  // Músculos que combinam com cada grupo do dia (sem misturar peito em dia de costas etc.)
+  const PARTNERS = {
+    quadriceps: ['gluteos', 'posterior', 'panturrilha'], posterior: ['gluteos', 'quadriceps', 'panturrilha'], gluteos: ['posterior', 'quadriceps', 'panturrilha'],
+    panturrilha: [], peito: [], costas: ['antebraco'], ombros: [], biceps: ['antebraco'], triceps: [], antebraco: [], core: [],
+  };
+  const PLACE_EQUIP = {
+    academia: null,
+    halteres: ['halteres', 'banco', 'peso_corporal', 'kettlebell', 'caixote', 'elastico', 'barra_fixa'],
+    casa: ['peso_corporal', 'caixote', 'barra_fixa', 'paralelas'],
+  };
+  const LVL = { iniciante: 0, intermediario: 1, avancado: 2 };
+  const L_typeOf = (ex) => (ex && ex.type) || 'reps';
+
+  function completeDay(p, d) {
+    // mesma conta de logic.daySeconds (teste garante que batem): ~40 s por série ou o tempo prescrito + descanso
+    const seconds = () => d.items.reduce((a, i) => a + i.sets * ((L_typeOf(EXERCISES[i.ex]) === 'time' ? Math.max(40, i.max || 0) : 40)
+      + (Number.isFinite(i.rest) ? i.rest : 60)), 0);
+    const weight = {};
+    for (const i of d.items) {
+      const ex = EXERCISES[i.ex];
+      if (ex && MUSCLES.includes(ex.group) && ex.group !== 'core') weight[ex.group] = (weight[ex.group] || 0) + i.sets;
+    }
+    const top = Math.max(0, ...Object.values(weight));
+    // grupos secundários do dia (ex.: encolhimento num dia de ombros) não puxam acessórios
+    const own = Object.keys(weight).filter((g) => weight[g] >= top * 0.25).sort((a, b) => weight[b] - weight[a]);
+    const order = [...own];
+    for (const g of own) for (const q of PARTNERS[g] || []) if (!order.includes(q)) order.push(q);
+    if (!order.length) order.push('quadriceps', 'costas', 'peito', 'gluteos');
+    order.push('core');
+    const allowed = PLACE_EQUIP[p.place];
+    const ok = (id) => {
+      const ex = EXERCISES[id];
+      if (!ex || d.items.some((i) => i.ex === id)) return false;
+      if (LVL[ex.level] > LVL[p.level]) return false;
+      if (allowed && (!ex.equip.some((e) => allowed.includes(e)) || (p.place === 'casa' && ex.load === 'load'))) return false;
+      return true;
+    };
+    let k = 0;
+    const added = [];
+    const addOne = () => {
+      let picked = null;
+      for (let tries = 0; tries < order.length && !picked; tries++) {
+        const g = order[(k + tries) % order.length];
+        picked = (ACCESSORIES[g] || []).find(ok) || null;
+      }
+      if (!picked) return false;
+      k += 1;
+      const def = EXERCISES[picked].def;
+      const row = { uid: `${d.id}-x${added.length + 1}-${picked}`, ex: picked, sets: def.sets, min: def.min, max: def.max, rest: def.rest };
+      if (p.level === 'avancado' && def.max > 0 && L_typeOf(EXERCISES[picked]) === 'reps') row.note = 'Última série até a falha';
+      d.items.push(row);
+      added.push(row);
+      return true;
+    };
+    // 1) até 7 exercícios (round-robin nos grupos do dia, o principal primeiro)
+    while (d.items.length < MIN_EXERCISES && addOne());
+    // 2) até 1 h: primeiro +1 série nos acessórios novos (até 4); só depois mais exercícios (máx. 10)
+    for (;;) {
+      if (seconds() >= MIN_SECONDS) break;
+      const row = added.find((r) => r.sets < 4);
+      if (row) { row.sets += 1; continue; }
+      if (d.items.length >= 10 || !addOne()) break;
+    }
+    // 3) descansos curtos ainda abaixo de 1 h: até 5 séries nos acessórios novos
+    for (const row of added) while (seconds() < MIN_SECONDS && row.sets < 5) row.sets += 1;
+    // 4) dias com muitos isoladores de descanso curto: mais exercícios (máx. 12)
+    while (seconds() < MIN_SECONDS && d.items.length < 12 && addOne()) added[added.length - 1].sets = Math.max(added[added.length - 1].sets, 4);
+  }
+  for (const p of PROGRAMS) {
+    if (p.focus === 'mobilidade') continue;
+    for (const d of p.days) if (d.mode !== 'circuit') completeDay(p, d);
+  }
+
   // Itens de intervalo precisam da configuração
   for (const p of PROGRAMS) for (const d of p.days) for (const i of d.items) {
     if (i.ex === 'esteira' && !i.interval) i.interval = { work: 20, rest: 40, reps: 8 };

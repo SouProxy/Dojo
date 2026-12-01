@@ -110,6 +110,24 @@ const fakeBridge = () => {
   assert(await page.locator('text=Próximo · Dia 2').count() === 1, 'app continua do ponto certo (próximo treino: Dia 2)');
   await b.ctx.close();
 
+  // ---------------------------------------------------------------- atualização do app com plano antigo salvo
+  // Quem já usava o ABCDE (6 exercícios por treino) recebe os acessórios novos ao abrir a versão nova, sem perder edições.
+  const c = await newPage();
+  page = c.page;
+  const old = JSON.parse(JSON.stringify(D.PROGRAMS.find((x) => x.id === 'abcde_av')));
+  for (const d of old.days) d.items = d.items.filter((i) => !/-x\d+-/.test(i.uid));
+  old.days[0].items[0].sets = 8; // edição da pessoa
+  delete old.presetRev;
+  await c.ctx.addInitScript((st) => { if (!localStorage.getItem('dojo.v1')) localStorage.setItem('dojo.v1', st); },
+    JSON.stringify({ plan: old, plans: {}, onboarded: true, history: [], challenge: [], active: null, settings: {} }));
+  await page.goto(base);
+  await page.waitForSelector('text=ABCDE avançado');
+  const up = await page.evaluate(() => JSON.parse(localStorage.getItem('dojo.v1')).plan);
+  assert(up.days.every((d) => d.items.length >= 7) && up.days[0].items[0].sets === 8 && up.presetRev === 1,
+    `plano salvo antigo ganhou os acessórios e manteve a edição (${up.days.map((d) => d.items.length).join(',')})`);
+  assert(!(await page.textContent('main')).match(/~[1-5]\d min/), 'treinos da semana mostram 1 h ou mais');
+  await c.ctx.close();
+
   assert(errors.length === 0, `sem erros de JS (${errors.join(' | ')})`);
   await browser.close();
   srv.close();

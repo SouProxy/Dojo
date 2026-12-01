@@ -527,6 +527,34 @@
     return out;
   }
 
+  /** Duração estimada de um treino em segundos: ~40 s por série (ou o tempo prescrito) + descanso; circuito conta voltas. */
+  function daySeconds(day, exercises) {
+    return day.items.reduce((a, it) => {
+      const ex = exercises[it.ex];
+      const work = ex && typeOf(ex) === 'time' ? Math.max(40, it.max || 0) : 40;
+      const n = day.mode === 'circuit' ? (day.rounds || 4) : it.sets;
+      return a + n * (work + (Number.isFinite(it.rest) ? it.rest : 60));
+    }, 0);
+  }
+
+  /** Acessórios novos dos programas prontos (uid "-xN-") entram no plano salvo sem desfazer as edições da pessoa.
+   * Só acrescenta: não remove nem altera o que já existe. Retorna true se mudou algo. */
+  const PRESET_REV = 1;
+  function mergePresetAdditions(saved, preset) {
+    if (!saved || !preset || saved.custom || (saved.presetRev || 0) >= PRESET_REV) return false;
+    for (const d of saved.days) {
+      const pd = preset.days.find((x) => x.id === d.id);
+      if (!pd) continue;
+      for (const it of pd.items) {
+        if (!/-x\d+-/.test(it.uid) || d.items.length >= 30) continue;
+        if (d.items.some((i) => i.uid === it.uid || i.ex === it.ex)) continue;
+        d.items.push(JSON.parse(JSON.stringify(it)));
+      }
+    }
+    saved.presetRev = PRESET_REV;
+    return true;
+  }
+
   /** Novo item de plano com a recomendação padrão do exercício. */
   function newItem(exId, ex, dayId, existing) {
     const def = ex.def || { sets: 3, min: 8, max: 12, rest: 90 };
@@ -540,7 +568,7 @@
 
   const api = {
     typeOf, itemType, fmtClock, fmtRest, fmtDur, timeInMinutes, fmtKg, fmtNum, prescription, roundUp, doneSets, lastEntry, suggest, e1rm,
-    sessionStats, metric, series, prs, weekNumber, nextDayIndex, daysUntil, validateBackup, upgradeBackup, validPlan, weeklyVolume, newItem, DAY_MS,
+    sessionStats, metric, series, prs, weekNumber, nextDayIndex, daysUntil, validateBackup, upgradeBackup, validPlan, weeklyVolume, newItem, DAY_MS, daySeconds, mergePresetAdditions, PRESET_REV,
     PERIODS, planWeek, phaseInfo, applyPhase, loadRange,
     metricOptions, metricValue, exerciseSessions, metricSeries, personalRecords, weekBounds, muscleSets,
   };

@@ -5,7 +5,7 @@
   const { EXERCISES, DEFAULT_PLAN, CHALLENGE, PROGRAMS, GROUPS, MUSCLES, EQUIP, GUIDE, SOURCES, LEVELS, PLACES, FOCUS, findPrograms } = window.DojoData;
   const Lg = window.DojoLogic;
   const STORE_KEY = 'dojo.v1';
-  const APP_VERSION = '1.9.2';
+  const APP_VERSION = '1.9.3';
 
   // ================================================================ estado
 
@@ -23,6 +23,7 @@
     };
   }
 
+  let migrated = false;
   function load() {
     try {
       const raw = localStorage.getItem(STORE_KEY);
@@ -34,6 +35,11 @@
       if (!st.plan.id) st.plan.id = 'toji';          // migração da v1.0
       if (!st.plans || typeof st.plans !== 'object') st.plans = {};
       if (data.onboarded === undefined) st.onboarded = true; // quem já usava não vê o questionário
+      // Programas prontos ganharam acessórios (≥ 7 exercícios, ≥ 1 h): leva os novos para os planos salvos sem perder edições.
+      for (const pl of [st.plan, ...Object.values(st.plans)]) {
+        const preset = pl && PROGRAMS.find((x) => x.id === pl.id);
+        if (preset && Lg.mergePresetAdditions(pl, preset)) migrated = true;
+      }
       return st;
     } catch (e) {
       console.error('Falha ao ler dados', e);
@@ -42,6 +48,7 @@
   }
 
   let state = load();
+  if (migrated) { try { localStorage.setItem(STORE_KEY, JSON.stringify(state)); } catch (e) { /* sem espaço: tenta no próximo save */ } }
   const ui = { tab: 'home', page: state.onboarded ? null : 'programs', sessionOpen: !!state.active, modals: [], timerMode: 'stopwatch',
     progressEx: null, runner: null, lib: { q: '', group: null, equip: null, level: null }, pickDay: null, quiz: { days: 3, level: 'iniciante', place: 'academia', goal: 'hipertrofia', q: '' } };
 
@@ -267,10 +274,7 @@
   // ================================================================ início
 
   function estMinutes(day) {
-    // Série ~40 s; em exercícios por tempo, conta a duração prescrita (cardio de 20–40 min pesa de verdade).
-    const work = (it) => (Lg.typeOf(EXERCISES[it.ex]) === 'time' ? Math.max(40, it.max || 0) : 40);
-    const sec = day.items.reduce((a, it) => a + (day.mode === 'circuit' ? (day.rounds || 4) : it.sets) * (work(it) + (Number.isFinite(it.rest) ? it.rest : 60)), 0);
-    return Math.max(10, Math.round(sec / 300) * 5);
+    return Math.max(10, Math.round(Lg.daySeconds(day, EXERCISES) / 300) * 5);
   }
 
   function viewHome() {
@@ -1763,6 +1767,7 @@
           startDate: typeof obj.settings.startDate === 'number' ? obj.settings.startDate : null,
         }),
       };
+      for (const pl of Object.values(state.plans)) { const preset = PROGRAMS.find((x) => x.id === pl.id); if (preset) Lg.mergePresetAdditions(pl, preset); }
       save(); ui.sessionOpen = false; resetNav('home'); render(); window.scrollTo(0, 0); toast('Backup importado!');
       autoBackup(true);
     });
